@@ -12,6 +12,7 @@ import {
 } from "./helpers.js";
 import { syncUser } from "../src/services/sync.js";
 import { syncDueUsers } from "../src/jobs/syncLoop.js";
+import { encrypt } from "../src/utils/crypto.js";
 
 useDatabase();
 
@@ -150,6 +151,21 @@ test("if the GitHub token was revoked, the error is saved and the token dropped"
 
   const me = await agent.get("/api/auth/me");
   assert.match(me.body.user.syncError, /Log out and log in again/);
+});
+
+test("a revoked token is not dropped if a fresh login saved a new one during the sync", async () => {
+  const { user } = await memberWithPrs("alice", []);
+  github.revoked.add("token-for-alice");
+  // While the failing sync waits on GitHub, a new login saves a new token.
+  const fresh = encrypt("token-for-alice-new");
+  github.beforeProfile = async () => {
+    github.beforeProfile = null;
+    await User.updateOne({ _id: user._id }, { githubToken: fresh });
+  };
+
+  await assert.rejects(syncUser(user._id), /GitHub access expired/);
+  const after = await User.findById(user._id).select("+githubToken");
+  assert.equal(after.githubToken, fresh);
 });
 
 test("a GitHub rate limit is reported, keeps the token, and clears on the next good sync", async () => {

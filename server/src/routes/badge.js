@@ -8,6 +8,7 @@ import { authLimiter, badgeLimiter } from "../middleware/rateLimit.js";
 import {
   badgeSvg,
   badgeLine,
+  badgeVersion,
   autoAddAvailable,
   addBadgeWithCode,
   checkBadge,
@@ -28,7 +29,12 @@ badgeImageRouter.get("/:login.svg", badgeLimiter, async (req, res) => {
   const svg = await badgeSvg(req.params.login);
   res.set({
     "Content-Type": "image/svg+xml; charset=utf-8",
-    "Cache-Control": "public, max-age=3600",
+    // At most ten minutes old anywhere. GitHub's image proxy (Camo) and the
+    // CDN in front of it follow these headers: s-maxage is for that shared
+    // cache, max-age for browsers. No stale-while-revalidate, since that
+    // would let an old count live past ten minutes. Express adds an ETag,
+    // so checking again costs little when nothing changed.
+    "Cache-Control": "public, max-age=600, s-maxage=600",
     // Lets github.com and other sites show the image.
     "Cross-Origin-Resource-Policy": "cross-origin",
   });
@@ -40,11 +46,12 @@ badgeImageRouter.get("/:login.svg", badgeLimiter, async (req, res) => {
 export const badgeRouter = Router();
 
 // What the badge panel needs to know.
-badgeRouter.get("/", requireAuth, (req, res) => {
+badgeRouter.get("/", requireAuth, async (req, res) => {
   res.json({
     addedAt: req.user.badgeAddedAt || null,
     autoAvailable: autoAddAvailable(),
     line: badgeLine(req.user.login),
+    version: await badgeVersion(req.user.login),
   });
 });
 

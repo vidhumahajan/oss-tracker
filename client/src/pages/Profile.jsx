@@ -130,7 +130,7 @@ export default function Profile() {
         </section>
       </div>
 
-      {isSelf && <BadgePanel login={user.login} place="profile" />}
+      {isSelf && <BadgePanel login={user.login} place="profile" refreshKey={`${stats.merged}-${rank}`} />}
 
       <h2>Pull requests</h2>
       <PrList key={`${user.login}-${listKey}`} login={user.login} onScoreChange={reload} />

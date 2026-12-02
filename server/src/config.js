@@ -88,3 +88,11 @@ export const config = {
   // Set SYNC_ENABLED=false to stop the background sync, for example while debugging.
   syncEnabled: process.env.SYNC_ENABLED !== "false",
 };
+
+// The badge app must be its own OAuth app. "Add it for me" stays off
+// otherwise (services/badge.js), and this says why.
+if (config.badgeClientId && config.badgeClientId === config.githubClientId) {
+  console.warn(
+    "BADGE_GITHUB_CLIENT_ID is the login app's client ID. \"Add it for me\" is off until it names the separate badge app."
+  );
+}

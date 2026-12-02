@@ -76,7 +76,7 @@ export default function Home() {
         </p>
       )}
 
-      {user && <BadgePanel login={user.login} place="home" />}
+      {user && <BadgePanel login={user.login} place="home" refreshKey={refreshKey} />}
 
       <div className="home">
         <div className="home-main">

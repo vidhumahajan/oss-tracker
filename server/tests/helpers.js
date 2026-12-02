@@ -42,8 +42,12 @@ export const github = {
   repos: {}, // "owner/repo" (lowercase) -> { readme: { path, text } or null }, for the profile badge
   writes: [], // every repo created and file saved: { kind, repo, path, text, sha, message }
   failWritesWith: null, // set to a status code to make creating repos and saving files fail
+  failGrantDeleteWith: null, // set to a status code to make cancelling a permission fail
+  beforeProfile: null, // an async function run before answering GET /user
   tokenExchanges: [], // every code swapped for a token: { clientId, code }
   grantsDeleted: [], // every cancelled permission: { clientId, clientSecret, token }
+  tokenApps: {}, // token -> client id of the app that issued it
+  revoked: new Set(), // tokens GitHub no longer accepts
   reset() {
     this.profiles = {};
     this.prs = {};
@@ -57,8 +61,12 @@ export const github = {
     this.repos = {};
     this.writes = [];
     this.failWritesWith = null;
+    this.failGrantDeleteWith = null;
+    this.beforeProfile = null;
     this.tokenExchanges = [];
     this.grantsDeleted = [];
+    this.tokenApps = {};
+    this.revoked = new Set();
   },
 };
 
@@ -220,7 +228,10 @@ export function fakeGithub() {
       const { code, client_id: clientId } = JSON.parse(options.body);
       github.tokenExchanges.push({ clientId, code });
       if (code === "bad") return json({ error: "bad_verification_code" });
-      return json({ access_token: `token-for-${code}` });
+      const token = `token-for-${code}`;
+      github.tokenApps[token] = clientId;
+      github.revoked.delete(token); // a fresh approval gives a working token again
+      return json({ access_token: token });
     }
 
     // Cancelling a permission is signed with the app's id and secret.
@@ -229,22 +240,31 @@ export function fakeGithub() {
       const basic = (options.headers?.Authorization || "").replace("Basic ", "");
       const [clientId, clientSecret] = Buffer.from(basic, "base64").toString("utf8").split(":");
       if (clientId !== decodeURIComponent(grant[1])) return json({ message: "Not Found" }, 404);
-      github.grantsDeleted.push({ clientId, clientSecret, token: JSON.parse(options.body).access_token });
+      if (github.failGrantDeleteWith) return json({ message: "nope" }, github.failGrantDeleteWith);
+      const token = JSON.parse(options.body).access_token;
+      github.grantsDeleted.push({ clientId, clientSecret, token });
+      // Like GitHub: every token this app holds for the token's owner stops
+      // working. Tokens of other apps, such as the login app, are not touched.
+      const owner = github.profiles[token];
+      for (const [other, app] of Object.entries(github.tokenApps)) {
+        if (app === clientId && owner && github.profiles[other]?.id === owner.id) github.revoked.add(other);
+      }
       return new Response(null, { status: 204 });
     }
 
     const token = (options.headers?.Authorization || "").replace("Bearer ", "");
+    const profile = github.revoked.has(token) ? undefined : github.profiles[token];
 
-    const profileRepo = fakeProfileRepoCall(target.pathname, options, github.profiles[token]);
+    const profileRepo = fakeProfileRepoCall(target.pathname, options, profile);
     if (profileRepo) return profileRepo;
 
     if (target.pathname === "/user") {
-      const profile = github.profiles[token];
+      if (github.beforeProfile) await github.beforeProfile();
       return profile ? json(profile) : json({ message: "Bad credentials" }, 401);
     }
 
     if (target.pathname === "/search/issues") {
-      if (!github.profiles[token]) return json({ message: "Bad credentials" }, 401);
+      if (!profile) return json({ message: "Bad credentials" }, 401);
       if (github.failSearchWith) return json({ message: "nope" }, github.failSearchWith);
 
       const q = target.searchParams.get("q");
@@ -258,7 +278,7 @@ export function fakeGithub() {
     }
 
     if (target.pathname.startsWith("/repos/")) {
-      if (!github.profiles[token]) return json({ message: "Bad credentials" }, 401);
+      if (!profile) return json({ message: "Bad credentials" }, 401);
       if (github.failRepoCallsWith) return json({ message: "nope" }, github.failRepoCallsWith);
       const answer = fakeRepoCall(target.pathname);
       if (answer) return answer;

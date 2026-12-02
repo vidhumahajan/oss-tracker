@@ -60,20 +60,36 @@ export const NEUTRAL_BADGE = drawBadge("view profile");
 
 const count = (value) => new Intl.NumberFormat("en-IN").format(value);
 
-// The badge for a username, with the same numbers as the profile page.
-export async function badgeSvg(login) {
-  if (!isGithubLogin(login)) return NEUTRAL_BADGE;
+// What the badge shows for a username: null for the neutral badge, the
+// member wording when there is no counted merge yet, or the numbers.
+async function badgeFacts(login) {
+  if (!isGithubLogin(login)) return null;
   const user = await User.findOne({ loginLower: login.toLowerCase() });
-  if (!user || !user.isPublic || user.banned) return NEUTRAL_BADGE;
+  if (!user || !user.isPublic || user.banned) return null;
 
   // The all-time ranking holds every visible member with a counted merge.
   const ranking = await getRanking("all");
   const position = ranking.findIndex((row) => String(row.userId) === user.id);
-  if (position === -1) return drawBadge("OSS Tracker member");
+  if (position === -1) return { merged: 0, rank: null };
+  return { merged: ranking[position].merged, rank: position + 1 };
+}
 
-  const merged = ranking[position].merged;
-  const prs = merged === 1 ? "merged PR" : "merged PRs";
-  return drawBadge(`${count(merged)} ${prs}, #${count(position + 1)} all time`);
+// The badge for a username, with the same numbers as the profile page.
+export async function badgeSvg(login) {
+  const facts = await badgeFacts(login);
+  if (!facts) return NEUTRAL_BADGE;
+  if (!facts.rank) return drawBadge("OSS Tracker member");
+
+  const prs = facts.merged === 1 ? "merged PR" : "merged PRs";
+  return drawBadge(`${count(facts.merged)} ${prs}, #${count(facts.rank)} all time`);
+}
+
+// Changes whenever the image would. The site adds it to the preview's
+// address, so the browser never shows an older copy after a sync.
+export async function badgeVersion(login) {
+  const facts = await badgeFacts(login);
+  if (!facts) return "neutral";
+  return facts.rank ? `${facts.merged}-${facts.rank}` : "member";
 }
 
 // ---------- The line of Markdown ----------
@@ -97,6 +113,9 @@ function hasBadge(text, login) {
 // a badge pointing at localhost would show as broken on GitHub.
 export function autoAddAvailable() {
   if (!config.badgeClientId || !config.badgeClientSecret) return false;
+  // Cancelling the badge permission cancels every token of the app it names.
+  // Pointed at the login app, that would log members out of syncing.
+  if (config.badgeClientId === config.githubClientId) return false;
   const host = new URL(config.appUrl).hostname;
   return !["localhost", "127.0.0.1", "[::1]"].includes(host) && !host.endsWith(".localhost");
 }

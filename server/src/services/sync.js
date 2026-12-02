@@ -55,8 +55,10 @@ export async function syncUser(userId) {
   syncing.add(key);
   const startedAt = new Date();
 
+  let storedToken;
   try {
     const user = await User.findById(userId).select("+githubToken");
+    storedToken = user?.githubToken;
     if (!user || !user.githubToken) {
       throw new HttpError(400, "Log in with GitHub again to sync.");
     }
@@ -101,13 +103,13 @@ export async function syncUser(userId) {
     return { saved };
   } catch (err) {
     // Remember why it failed, so the user and the admins can see it.
-    const update = { $set: { lastSyncAttemptAt: startedAt, syncError: err.message } };
+    await User.updateOne({ _id: userId }, { $set: { lastSyncAttemptAt: startedAt, syncError: err.message } });
     // A revoked token will never work again. Drop it so we stop trying
-    // until the user logs in and gives us a new one.
-    if (err.kind === "unauthorized") {
-      update.$unset = { githubToken: 1 };
+    // until the user logs in and gives us a new one. Only that exact token:
+    // a login during the sync may already have saved a fresh, working one.
+    if (err.kind === "unauthorized" && storedToken) {
+      await User.updateOne({ _id: userId, githubToken: storedToken }, { $unset: { githubToken: 1 } });
     }
-    await User.updateOne({ _id: userId }, update);
     throw err;
   } finally {
     syncing.delete(key);

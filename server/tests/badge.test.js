@@ -1,8 +1,9 @@
 import { test, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { app, request, useDatabase, github, memberWithPrs, writeAccessCode, User } from "./helpers.js";
+import { app, request, useDatabase, github, memberWithPrs, writeAccessCode, githubPr, User } from "./helpers.js";
 import { config } from "../src/config.js";
 import { NEUTRAL_BADGE } from "../src/services/badge.js";
+import { syncUser } from "../src/services/sync.js";
 
 useDatabase();
 
@@ -46,7 +47,8 @@ test("the badge shows merged PRs and the all-time rank, with the right headers",
   const res = await getBadge("alice");
   assert.equal(res.status, 200);
   assert.match(res.headers["content-type"], /^image\/svg\+xml/);
-  assert.equal(res.headers["cache-control"], "public, max-age=3600");
+  assert.equal(res.headers["cache-control"], "public, max-age=600, s-maxage=600");
+  assert.ok(res.headers.etag);
   assert.equal(res.headers["cross-origin-resource-policy"], "cross-origin");
   assert.match(res.svg, /^<svg /);
   assert.ok(res.svg.includes(">3 merged PRs, #1 all time<"));
@@ -126,7 +128,7 @@ test("the panel gets the badge line, and addedAt stays empty until the badge is 
   turnOnAddForMe();
   const alice = await memberWithPrs("alice", []);
   const res = await alice.agent.get("/api/badge");
-  assert.deepEqual(res.body, { addedAt: null, autoAvailable: true, line: LINE });
+  assert.deepEqual(res.body, { addedAt: null, autoAvailable: true, line: LINE, version: "member" });
 });
 
 test("connect sends the member to GitHub with the badge app and only the public_repo scope", async () => {
@@ -279,6 +281,107 @@ test("the write token is never saved, logged or sent to the browser", async () =
   const everything = JSON.stringify([saved, logged, ok.headers, ok.text, failed.headers, failed.text]);
   assert.ok(!everything.includes("token-for-write-alice"));
   assert.ok(logged.length > 0); // the failure was logged, without the token
+});
+
+// ---------- The login token ----------
+
+// The encrypted login token as stored, and whether GitHub still accepts it.
+async function loginToken(login) {
+  const user = await User.findOne({ loginLower: login }).select("+githubToken").lean();
+  return { stored: user.githubToken, revoked: github.revoked.has(`token-for-${login}`) };
+}
+
+test("the fake GitHub revokes every token of the app whose grant is deleted", async () => {
+  // Guards the test below: if the badge flow ever cancelled the login app's
+  // grant, the fake would really break the login token.
+  const alice = await memberWithPrs("alice", []);
+  const res = await fetch("https://api.github.com/applications/test-client-id/grant", {
+    method: "DELETE",
+    headers: { Authorization: `Basic ${Buffer.from("test-client-id:test-client-secret").toString("base64")}` },
+    body: JSON.stringify({ access_token: "token-for-alice" }),
+  });
+  assert.equal(res.status, 204);
+  assert.equal((await loginToken("alice")).revoked, true);
+  await assert.rejects(syncUser(alice.user._id), /GitHub access expired/);
+});
+
+test("the login token and its stored value survive 'Add it for me', on success and on every failure", async () => {
+  turnOnAddForMe();
+  const alice = await memberWithPrs("alice", [{ repo: "org/one" }]);
+  await memberWithPrs("bob", []);
+  mock.method(console, "error", () => {});
+  const before = await loginToken("alice");
+  assert.ok(before.stored);
+  assert.equal(before.revoked, false);
+
+  const runs = [
+    ["success", () => addForMe(alice), "https://oss.example/u/alice?badge=added"],
+    ["another account approved", () => addForMe(alice, { code: writeAccessCode("write-bob", "bob") }), "https://oss.example/?badge=wrong_account"],
+    ["saving the file fails", () => {
+      github.repos["alice/alice"] = { readme: { path: "README.md", text: "hi\n", sha: "s1" } };
+      github.failWritesWith = 500;
+      return addForMe(alice);
+    }, "https://oss.example/?badge=failed"],
+    ["creating the repo fails", () => {
+      delete github.repos["alice/alice"];
+      github.failWritesWith = 403;
+      return addForMe(alice);
+    }, "https://oss.example/?badge=failed"],
+    ["the new token works for nothing", () => addForMe(alice, { code: "write-nobody" }), "https://oss.example/?badge=failed"],
+    ["GitHub rejects the code", () => addForMe(alice, { code: "bad" }), "https://oss.example/?badge=failed"],
+    ["cancelling the permission fails", () => {
+      github.failGrantDeleteWith = 500;
+      return addForMe(alice, { code: writeAccessCode("write-alice-2", "alice") });
+    }, "https://oss.example/u/alice?badge=added"],
+    ["a wrong state", () => addForMe(alice, { state: "not-the-state" }), "https://oss.example/?badge=unchanged"],
+  ];
+
+  for (const [name, run, location] of runs) {
+    const res = await run();
+    github.failWritesWith = null;
+    github.failGrantDeleteWith = null;
+    assert.equal(res.headers.location, location, name);
+    assert.deepEqual(await loginToken("alice"), before, name);
+    // And GitHub still takes it: a sync works and keeps the token.
+    await syncUser(alice.user._id);
+    assert.deepEqual(await loginToken("alice"), before, `${name}, after a sync`);
+  }
+
+  // Only the badge app's grant was ever cancelled, never with the login token.
+  assert.ok(github.grantsDeleted.length > 0);
+  for (const grant of github.grantsDeleted) {
+    assert.equal(grant.clientId, "badge-id");
+    assert.notEqual(grant.token, "token-for-alice");
+  }
+});
+
+test("'Add it for me' stays off when the badge app is the login app", async () => {
+  turnOnAddForMe();
+  config.badgeClientId = config.githubClientId;
+  config.badgeClientSecret = config.githubClientSecret;
+  const alice = await memberWithPrs("alice", []);
+  assert.equal((await alice.agent.get("/api/badge")).body.autoAvailable, false);
+  assert.equal((await alice.agent.get("/api/badge/connect")).status, 503);
+  assert.deepEqual(github.grantsDeleted, []);
+});
+
+// ---------- The preview's version ----------
+
+test("the version changes with the numbers on the badge, so previews refresh after a sync", async () => {
+  const alice = await memberWithPrs("alice", [{ repo: "org/one" }]);
+  const version = async () => (await alice.agent.get("/api/badge")).body.version;
+  assert.equal(await version(), "1-1");
+
+  githubPr("alice", "org/two");
+  await syncUser(alice.user._id);
+  assert.equal(await version(), "2-1");
+  assert.ok((await badge("alice")).includes(">2 merged PRs, #1 all time<"));
+
+  await memberWithPrs("bob", [{ repo: "org/a" }, { repo: "org/b" }, { repo: "org/c" }]);
+  assert.equal(await version(), "2-2");
+
+  await User.updateOne({ loginLower: "alice" }, { isPublic: false });
+  assert.equal(await version(), "neutral");
 });
 
 // ---------- "I already added it myself" ----------

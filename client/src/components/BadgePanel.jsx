@@ -6,8 +6,9 @@ import { useApi } from "../useApi.js";
 //   place="home"     the panel at the top of the home page, shown until the
 //                    badge is added. It has no dismiss button on purpose.
 //   place="profile"  the "Your GitHub badge" section on the member's own profile.
-export default function BadgePanel({ login, place }) {
-  const { data, reload } = useApi("/badge");
+// refreshKey: change it after a sync, so the panel asks for the new version.
+export default function BadgePanel({ login, place, refreshKey = 0 }) {
+  const { data, reload } = useApi(`/badge?r=${encodeURIComponent(refreshKey)}`);
   const [found, setFound] = useState(false);
 
   if (!data) return null;
@@ -20,14 +21,31 @@ export default function BadgePanel({ login, place }) {
   }
   if (place === "home" && data.addedAt) return null;
 
-  const preview = <img className="badge-preview" src={`/api/badge/${login}.svg`} alt="Your OSS Tracker badge" />;
+  // The version is part of the address, so new numbers mean a new image
+  // and the browser cannot show a copy it saved before the last sync.
+  const src = `/api/badge/${login}.svg?v=${encodeURIComponent(data.version)}`;
+  const preview = <img className="badge-preview" src={src} alt="Your OSS Tracker badge" />;
 
   if (place === "profile") {
     return (
       <section>
         <h2>Your GitHub badge</h2>
         {preview}
-        {data.autoAvailable && <AddForMe />}
+        {data.addedAt ? (
+          <p className="badge-added">
+            Your badge is on your GitHub profile.
+            {data.autoAvailable && (
+              <>
+                {" "}
+                <a className="badge-again" href="/api/badge/connect">
+                  Add it again
+                </a>
+              </>
+            )}
+          </p>
+        ) : (
+          data.autoAvailable && <AddForMe />
+        )}
         <CopyLine line={data.line} />
       </section>
     );

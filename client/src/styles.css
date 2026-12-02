@@ -492,6 +492,15 @@ textarea {
   max-width: 34rem;
 }
 
+.badge-added {
+  margin: 0.75rem 0;
+}
+
+.badge-again {
+  margin-left: 0.25rem;
+  font-size: 0.9rem;
+}
+
 .badge-check {
   margin: 0.5rem 0 0;
   font-size: 0.9rem;
