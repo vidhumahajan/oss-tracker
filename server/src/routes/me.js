@@ -4,7 +4,7 @@ import { User, publicUser } from "../models/User.js";
 import { PullRequest } from "../models/PullRequest.js";
 import { Booking } from "../models/Booking.js";
 import { requireAuth } from "../middleware/auth.js";
-import { syncUser } from "../services/sync.js";
+import { syncUser, hasGithubToken, GITHUB_DISCONNECTED } from "../services/sync.js";
 import { HttpError } from "../utils/httpError.js";
 import { requireBoolean } from "../utils/validate.js";
 import { cookieOptions } from "../utils/token.js";
@@ -16,8 +16,15 @@ const SYNC_COOLDOWN_MS = 2 * 60 * 1000;
 
 // "Sync now" button. Fetches the user's latest PRs from GitHub.
 meRouter.post("/sync", async (req, res) => {
+  // Checked before the cooldown, so a member who must log in again is
+  // always told so, never asked to wait.
+  if (!(await hasGithubToken(req.user._id))) {
+    throw new HttpError(400, GITHUB_DISCONNECTED);
+  }
+
   // A cooldown, so repeated clicks do not burn the user's GitHub rate limit.
-  const last = req.user.lastSyncAttemptAt;
+  // It counts only Sync now clicks that reached GitHub (see services/sync.js).
+  const last = req.user.lastSyncNowAt;
   if (last) {
     const waitMs = SYNC_COOLDOWN_MS - (Date.now() - last.getTime());
     if (waitMs > 0) {
@@ -26,7 +33,7 @@ meRouter.post("/sync", async (req, res) => {
     }
   }
 
-  const result = await syncUser(req.user._id);
+  const result = await syncUser(req.user._id, { fromSyncNow: true });
   const user = await User.findById(req.user._id);
   res.json({ saved: result.saved, user: publicUser(user) });
 });

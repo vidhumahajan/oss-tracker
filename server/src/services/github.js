@@ -18,21 +18,24 @@ function apiHeaders(githubToken) {
 
 // Turns a failed GitHub response into the right kind of error.
 function throwForStatus(response, what) {
+  const details = { call: what, githubStatus: response.status };
   if (response.status === 401) {
     throw new GithubError(
       "unauthorized",
       401,
-      "GitHub access expired. Log out and log in again."
+      "GitHub access expired. Log out and log in again.",
+      details
     );
   }
   if (response.status === 403 || response.status === 429) {
     throw new GithubError(
       "rate_limited",
       429,
-      "GitHub is asking us to slow down. Try again in a few minutes."
+      "GitHub is asking us to slow down. Try again in a few minutes.",
+      details
     );
   }
-  throw new GithubError("failed", 502, `GitHub ${what} failed (status ${response.status}).`);
+  throw new GithubError("failed", 502, `GitHub ${what} failed (status ${response.status}).`, details);
 }
 
 // The login app's id and secret. The badge app (routes/badge.js) passes its own.

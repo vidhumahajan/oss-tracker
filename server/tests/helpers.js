@@ -8,6 +8,7 @@ import { connectDB } from "../src/db.js";
 import { User } from "../src/models/User.js";
 import { PullRequest } from "../src/models/PullRequest.js";
 import { testMail } from "../src/services/mail.js";
+import { waitForSync } from "../src/services/sync.js";
 
 export { app, request, testMail };
 
@@ -335,12 +336,29 @@ export function githubPr(login, repo, { state = "merged", daysAgo = 1, title } =
 }
 
 // Runs the whole login flow. Returns an agent, which keeps cookies like a browser.
-export async function logIn(login, { next } = {}) {
+// A login starts a sync in the background; by default we wait for it to
+// end, so tests do not race it. Pass waitForLoginSync: false to catch it running.
+export async function logIn(login, { next, waitForLoginSync = true } = {}) {
   const agent = request.agent(app);
   const start = await agent.get(`/api/auth/github${next ? `?next=${encodeURIComponent(next)}` : ""}`);
   const state = new URL(start.headers.location).searchParams.get("state");
   const callback = await agent.get(`/api/auth/github/callback?code=${login}&state=${state}`);
+  if (waitForLoginSync) {
+    const profile = github.profiles[`token-for-${login}`];
+    const user = profile && (await User.findOne({ githubId: profile.id }));
+    if (user) await waitForSync(user._id);
+  }
   return { agent, callback };
+}
+
+// Makes members look as if they logged in but were never synced, as
+// before a login started a sync. For tests of the background sync.
+export async function markNeverSynced(...logins) {
+  await User.updateMany(
+    { loginLower: { $in: logins.map((login) => login.toLowerCase()) } },
+    { $unset: { lastSyncedAt: 1, lastSyncAttemptAt: 1 } }
+  );
+  github.searches = [];
 }
 
 // Shortcut used by most tests: create the GitHub account, log in, sync.

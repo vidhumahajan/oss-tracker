@@ -5,6 +5,7 @@ import { config } from "../config.js";
 import { User, publicUser } from "../models/User.js";
 import { countSessionAlerts } from "../models/Booking.js";
 import { exchangeCodeForToken, fetchGithubProfile } from "../services/github.js";
+import { hasGithubToken, syncAfterLogin } from "../services/sync.js";
 import { optionalAuth, SIGNED_IN_ELSEWHERE } from "../middleware/auth.js";
 import { authLimiter } from "../middleware/rateLimit.js";
 import { encrypt } from "../utils/crypto.js";
@@ -89,12 +90,17 @@ authRouter.get("/github/callback", authLimiter, async (req, res) => {
   // The same code covers first login and every later login, and the
   // database does it in one step, so two logins at once cannot create
   // the same user twice.
-  await User.updateOne({ githubId: profile.id }, { $set: fields }, { upsert: true });
+  // A fresh token makes an old "GitHub rejected the token" error out of date.
+  await User.updateOne({ githubId: profile.id }, { $set: fields, $unset: { syncError: 1 } }, { upsert: true });
   const user = await User.findOne({ githubId: profile.id });
 
   if (user.banned) {
     return res.redirect(`${config.appUrl}/?error=suspended`);
   }
+
+  // The new token works, so sync now: fresh pull requests, and no old
+  // error left on the profile or in the admin Members list.
+  syncAfterLogin(user._id);
 
   // Our own login cookie. From here on the browser proves who it is with this.
   res.cookie("token", signToken(user.id, user.sessionId), loginCookieOptions);
@@ -127,6 +133,8 @@ authRouter.get("/me", optionalAuth, async (req, res) => {
     user: {
       ...publicUser(req.user),
       syncError: req.user.syncError || null,
+      // true: the home and profile pages ask the member to log in again.
+      githubDisconnected: !(await hasGithubToken(req.user._id)),
       isOwner: config.ownerLogins.includes(req.user.loginLower),
       // The count on the "Mentors" link: sessions an admin changed since
       // this member last opened the Mentors page.

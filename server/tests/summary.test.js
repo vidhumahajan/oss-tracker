@@ -319,7 +319,7 @@ test("an admin can delete a summary, and it is logged", async () => {
 test("a later sync keeps the summary", async () => {
   const { alice, merged, url } = await setup();
   await alice.agent.post(url);
-  await User.updateOne({ _id: alice.user._id }, { lastSyncAttemptAt: new Date(Date.now() - 60 * 60 * 1000) });
+  await User.updateOne({ _id: alice.user._id }, { lastSyncNowAt: new Date(Date.now() - 60 * 60 * 1000) });
   assert.equal((await alice.agent.post("/api/me/sync")).status, 200);
   assert.ok((await PullRequest.findById(merged.id)).summary);
 });

@@ -9,6 +9,7 @@ import {
   githubPr,
   logIn,
   memberWithPrs,
+  markNeverSynced,
   User,
   PullRequest,
 } from "./helpers.js";
@@ -62,7 +63,8 @@ test("overview counts members, activity and sync health", async () => {
   const { owner } = await setup();
   await User.updateOne({ loginLower: "bob" }, { syncError: "boom" });
   githubAccount("newbie");
-  await logIn("newbie"); // logged in, never synced
+  await logIn("newbie");
+  await markNeverSynced("newbie"); // as if the sync at login never finished
 
   const res = await owner.agent.get("/api/admin/overview");
   assert.deepEqual(res.body, {

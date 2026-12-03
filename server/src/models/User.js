@@ -28,6 +28,9 @@ const userSchema = new mongoose.Schema(
     lastSyncedAt: Date, // last successful sync
     lastSyncAttemptAt: Date, // last try, successful or not
     syncError: String, // why the last sync failed, if it did
+    // When the member's own "Sync now" last reached GitHub. The button's
+    // cooldown uses this, so a background sync never blocks the button.
+    lastSyncNowAt: Date,
 
     // The daily limit on AI summaries (see services/summary.js).
     // A window opens with the first summary and lasts 24 hours.

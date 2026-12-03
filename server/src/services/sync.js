@@ -9,9 +9,19 @@ const PAGE_SIZE = 100;
 const MAX_PAGES = 10; // GitHub search returns at most 1000 results
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
-// Users being synced right now. Stops two syncs for the same person
-// from running at once (for example a double click on "Sync now").
-const syncing = new Set();
+// Syncs running right now, by user id. Stops two syncs for the same
+// person from running at once (for example a double click on "Sync now").
+// Each entry: { promise, fromSyncNow }.
+const syncing = new Map();
+
+// Shown when we hold no GitHub token for the member, or GitHub rejected it.
+export const GITHUB_DISCONNECTED = "GitHub is disconnected. Log in again to keep your pull requests updating.";
+
+// Do we still hold a GitHub token for this user? A token GitHub rejected
+// is dropped (see the end of syncUser), so this also covers that case.
+export async function hasGithubToken(userId) {
+  return Boolean(await User.exists({ _id: userId, githubToken: { $exists: true } }));
+}
 
 // Turns one GitHub search result into a database write.
 function toUpsert(item, authorId) {
@@ -47,22 +57,67 @@ function toUpsert(item, authorId) {
   };
 }
 
-export async function syncUser(userId) {
+// fromSyncNow: the member clicked "Sync now". Such a sync, once it really
+// reaches GitHub, starts the button's cooldown (see routes/me.js).
+// A click while another sync for the member runs (say the one a login
+// started) waits for that sync instead of being refused.
+export function syncUser(userId, { fromSyncNow = false } = {}) {
   const key = String(userId);
-  if (syncing.has(key)) {
-    throw new HttpError(409, "A sync is already running for this account.");
+  const running = syncing.get(key);
+  if (running) {
+    if (!fromSyncNow) {
+      return Promise.reject(new HttpError(409, "A sync is already running for this account."));
+    }
+    running.fromSyncNow = true;
+    return running.promise;
   }
-  syncing.add(key);
-  const startedAt = new Date();
+  const state = { fromSyncNow, syncAgain: false, promise: null };
+  syncing.set(key, state);
+  state.promise = runSync(userId, state).finally(() => {
+    syncing.delete(key);
+    if (state.syncAgain) syncAfterLogin(userId); // a login came in meanwhile
+  });
+  return state.promise;
+}
 
+// After a successful login: sync in the background, so the member's
+// pull requests and any old error are up to date without a click.
+// A sync already running uses the old token and may fail, writing an old
+// error back, so we ask it to start a new sync once it ends.
+// A failure is already saved on the user by runSync.
+export function syncAfterLogin(userId) {
+  const running = syncing.get(String(userId));
+  if (running) {
+    running.syncAgain = true;
+    return;
+  }
+  syncUser(userId).catch((err) => {
+    console.error(`Sync after login failed for user ${userId}: ${err.message}`);
+  });
+}
+
+// Settles once no sync is running for the member. Used by tests too.
+export async function waitForSync(userId) {
+  let running;
+  while ((running = syncing.get(String(userId)))) {
+    await running.promise.catch(() => {});
+  }
+}
+
+async function runSync(userId, state) {
+  const startedAt = new Date();
   let storedToken;
+  let login;
+  let ran = false; // true once we start calling GitHub
   try {
     const user = await User.findById(userId).select("+githubToken");
     storedToken = user?.githubToken;
+    login = user?.login;
     if (!user || !user.githubToken) {
-      throw new HttpError(400, "Log in with GitHub again to sync.");
+      throw new HttpError(400, GITHUB_DISCONNECTED);
     }
     const githubToken = decrypt(user.githubToken);
+    ran = true;
 
     // Refresh the profile first. People rename their accounts, and the
     // search below needs the current username.
@@ -71,6 +126,7 @@ export async function syncUser(userId) {
     user.loginLower = profile.login.toLowerCase();
     user.name = profile.name;
     user.avatarUrl = profile.avatar_url;
+    login = profile.login;
 
     // First sync: everything. Later syncs: only what changed since last
     // time, with one day of overlap so nothing slips through.
@@ -98,20 +154,30 @@ export async function syncUser(userId) {
     user.lastSyncedAt = startedAt;
     user.lastSyncAttemptAt = startedAt;
     user.syncError = undefined;
+    if (state.fromSyncNow) user.lastSyncNowAt = startedAt;
     await user.save();
 
     return { saved };
   } catch (err) {
     // Remember why it failed, so the user and the admins can see it.
-    await User.updateOne({ _id: userId }, { $set: { lastSyncAttemptAt: startedAt, syncError: err.message } });
+    const failed = { lastSyncAttemptAt: startedAt, syncError: err.message };
+    if (state.fromSyncNow && ran) failed.lastSyncNowAt = startedAt;
+    await User.updateOne({ _id: userId }, { $set: failed });
     // A revoked token will never work again. Drop it so we stop trying
     // until the user logs in and gives us a new one. Only that exact token:
     // a login during the sync may already have saved a fresh, working one.
     if (err.kind === "unauthorized" && storedToken) {
-      await User.updateOne({ _id: userId, githubToken: storedToken }, { $unset: { githubToken: 1 } });
+      const dropped = await User.updateOne({ _id: userId, githubToken: storedToken }, { $unset: { githubToken: 1 } });
+      if (dropped.modifiedCount > 0) logTokenRemoved(login, err);
     }
     throw err;
-  } finally {
-    syncing.delete(key);
   }
+}
+
+// One line per removed token, so we can trace why members get logged out
+// of GitHub. Never print the token itself.
+function logTokenRemoved(login, err) {
+  console.warn(
+    `${new Date().toISOString()} GitHub token removed for ${login}: GitHub rejected the ${err.call} (status ${err.githubStatus})`
+  );
 }

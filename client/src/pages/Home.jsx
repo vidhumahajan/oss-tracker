@@ -7,6 +7,7 @@ import { dateTime, number, plural, shortDate } from "../format.js";
 import Avatar from "../components/Avatar.jsx";
 import MergeGraph from "../components/MergeGraph.jsx";
 import BadgePanel from "../components/BadgePanel.jsx";
+import GithubDisconnected from "../components/GithubDisconnected.jsx";
 
 const LOGIN_ERRORS = {
   login_failed: "GitHub login did not complete. Try again.",
@@ -45,7 +46,7 @@ export default function Home() {
   const [firstSync, setFirstSync] = useState("idle"); // idle | running | failed
   const started = useRef(false);
   useEffect(() => {
-    if (!user || user.lastSyncedAt || user.syncError || started.current) return;
+    if (!user || user.lastSyncedAt || user.syncError || user.githubDisconnected || started.current) return;
     started.current = true;
     setFirstSync("running");
     api("/me/sync", { method: "POST" })
@@ -75,6 +76,8 @@ export default function Home() {
           <a href={loginUrl(location.state.loginFor)}>Log in with GitHub</a> to open that page.
         </p>
       )}
+
+      {user?.githubDisconnected && <GithubDisconnected />}
 
       {user && <BadgePanel login={user.login} place="home" refreshKey={refreshKey} />}
 
@@ -189,7 +192,8 @@ function Welcome({ user, firstSync, refreshKey }) {
           <Link to="/mentors">Open the Mentors page</Link>
         </p>
       )}
-      {user.syncError && (
+      {/* When GitHub is disconnected, the notice at the top already says why. */}
+      {user.syncError && !user.githubDisconnected && (
         <p className="status status-error">
           Your last sync failed: {user.syncError}
         </p>

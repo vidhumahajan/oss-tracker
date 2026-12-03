@@ -8,11 +8,12 @@ import Avatar from "../components/Avatar.jsx";
 import ActivityChart from "../components/ActivityChart.jsx";
 import PrList from "../components/PrList.jsx";
 import BadgePanel from "../components/BadgePanel.jsx";
+import GithubDisconnected from "../components/GithubDisconnected.jsx";
 import NotFound from "./NotFound.jsx";
 
 export default function Profile() {
   const { login } = useParams();
-  const { user: viewer, setUser } = useAuth();
+  const { user: viewer, setUser, refresh } = useAuth();
   const { data, error, loading, reload } = useApi(`/users/${login}`);
   const [sync, setSync] = useState({ busy: false, message: "", failed: false });
   const [listKey, setListKey] = useState(0);
@@ -39,6 +40,9 @@ export default function Profile() {
       setListKey((key) => key + 1); // makes the PR list load again too
     } catch (err) {
       setSync({ busy: false, message: err.message, failed: true });
+      // The sync may have found the GitHub token missing or rejected.
+      // Asking again shows the "GitHub is disconnected" notice if so.
+      refresh();
     }
   }
 
@@ -62,6 +66,7 @@ export default function Profile() {
         )}
       </header>
 
+      {isSelf && viewer.githubDisconnected && <GithubDisconnected />}
       {isSelf && params.get("badge") === "added" && (
         <p className="status status-ok" role="status">
           Badge added to your GitHub profile.
